@@ -1,0 +1,288 @@
+// ReplyGuard AI — Prisma Schema
+// PostgreSQL via Supabase
+
+generator client {
+  provider = "prisma-client-js"
+}
+
+datasource db {
+  provider = "postgresql"
+  url      = env("DATABASE_URL")
+}
+
+// ─────────────────────────────────────────
+// ENUMS
+// ─────────────────────────────────────────
+
+enum Role {
+  OWNER
+  AGENCY
+  ADMIN
+}
+
+enum Plan {
+  FREE
+  PRO
+  AGENCY
+}
+
+enum BusinessType {
+  RESTAURANT
+  SALON
+  CLINIC
+  GYM
+  RETAIL
+  HOTEL
+  OTHER
+}
+
+enum ReviewSource {
+  GOOGLE
+  YELP
+}
+
+enum SentimentLabel {
+  POSITIVE
+  NEUTRAL
+  NEGATIVE
+  VERY_NEGATIVE
+}
+
+enum ResponseStatus {
+  PENDING
+  APPROVED
+  EDITED
+  SENT
+  FAILED
+}
+
+enum NotificationType {
+  NEGATIVE_REVIEW
+  NEW_REVIEW
+  RESPONSE_SENT
+  BILLING
+  SYSTEM
+}
+
+enum SubscriptionStatus {
+  ACTIVE
+  PAST_DUE
+  CANCELLED
+  TRIALING
+}
+
+enum SMSType {
+  REVIEW_REQUEST
+  ALERT
+}
+
+enum SMSStatus {
+  SENT
+  FAILED
+  DELIVERED
+}
+
+// ─────────────────────────────────────────
+// USER
+// ─────────────────────────────────────────
+
+model User {
+  id           String   @id @default(cuid())
+  email        String   @unique
+  passwordHash String
+  name         String?
+  avatarUrl    String?
+  role         Role     @default(OWNER)
+  plan         Plan     @default(FREE)
+  createdAt    DateTime @default(now())
+  updatedAt    DateTime @updatedAt
+
+  businesses    Business[]
+  notifications Notification[]
+  subscription  Subscription?
+
+  @@map("users")
+}
+
+// ─────────────────────────────────────────
+// BUSINESS
+// ─────────────────────────────────────────
+
+model Business {
+  id               String       @id @default(cuid())
+  ownerId          String
+  name             String
+  type             BusinessType @default(OTHER)
+  email            String?
+  phone            String?
+  website          String?
+  logoUrl          String?
+  googlePlaceId    String?
+  yelpBusinessId   String?
+  supportEmail     String?
+  responseSignature String?
+  createdAt        DateTime     @default(now())
+  updatedAt        DateTime     @updatedAt
+
+  owner     User       @relation(fields: [ownerId], references: [id], onDelete: Cascade)
+  locations Location[]
+  smsLogs   SMSLog[]
+
+  @@map("businesses")
+}
+
+// ─────────────────────────────────────────
+// LOCATION
+// ─────────────────────────────────────────
+
+model Location {
+  id             String   @id @default(cuid())
+  businessId     String
+  name           String
+  address        String
+  city           String?
+  state          String?
+  country        String   @default("US")
+  timezone       String   @default("America/New_York")
+  googlePlaceId  String?
+  yelpBusinessId String?
+  isActive       Boolean  @default(true)
+  createdAt      DateTime @default(now())
+  updatedAt      DateTime @updatedAt
+
+  business Business  @relation(fields: [businessId], references: [id], onDelete: Cascade)
+  reviews  Review[]
+
+  @@map("locations")
+}
+
+// ─────────────────────────────────────────
+// REVIEW
+// ─────────────────────────────────────────
+
+model Review {
+  id          String       @id @default(cuid())
+  locationId  String
+  source      ReviewSource
+  externalId  String       // Google/Yelp review ID
+  rating      Int          // 1-5
+  text        String?
+  authorName  String?
+  authorPhoto String?
+  publishedAt DateTime
+  fetchedAt   DateTime     @default(now())
+  isNew       Boolean      @default(true)
+  createdAt   DateTime     @default(now())
+  updatedAt   DateTime     @updatedAt
+
+  location       Location        @relation(fields: [locationId], references: [id], onDelete: Cascade)
+  aiResponse     AIResponse?
+  sentimentScore SentimentScore?
+  notifications  Notification[]
+
+  @@unique([locationId, source, externalId])
+  @@map("reviews")
+}
+
+// ─────────────────────────────────────────
+// AI RESPONSE
+// ─────────────────────────────────────────
+
+model AIResponse {
+  id          String         @id @default(cuid())
+  reviewId    String         @unique
+  draft       String         // AI-generated draft
+  finalText   String?        // After owner edits
+  status      ResponseStatus @default(PENDING)
+  modelUsed   String         @default("gpt-4o")
+  promptTokens Int?
+  completionTokens Int?
+  sentAt      DateTime?
+  createdAt   DateTime       @default(now())
+  updatedAt   DateTime       @updatedAt
+
+  review Review @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+
+  @@map("ai_responses")
+}
+
+// ─────────────────────────────────────────
+// SENTIMENT SCORE
+// ─────────────────────────────────────────
+
+model SentimentScore {
+  id           String         @id @default(cuid())
+  reviewId     String         @unique
+  score        Float          // -1.0 to 1.0
+  label        SentimentLabel
+  urgencyScore Int            @default(0) // 0-100
+  categories   String[]       // ["rude_staff", "slow_service", ...]
+  keywords     String[]       // ["terrible", "refund", ...]
+  createdAt    DateTime       @default(now())
+
+  review Review @relation(fields: [reviewId], references: [id], onDelete: Cascade)
+
+  @@map("sentiment_scores")
+}
+
+// ─────────────────────────────────────────
+// NOTIFICATION
+// ─────────────────────────────────────────
+
+model Notification {
+  id        String           @id @default(cuid())
+  userId    String
+  reviewId  String?
+  type      NotificationType
+  title     String
+  message   String
+  read      Boolean          @default(false)
+  createdAt DateTime         @default(now())
+
+  user   User    @relation(fields: [userId], references: [id], onDelete: Cascade)
+  review Review? @relation(fields: [reviewId], references: [id])
+
+  @@map("notifications")
+}
+
+// ─────────────────────────────────────────
+// SUBSCRIPTION
+// ─────────────────────────────────────────
+
+model Subscription {
+  id                String             @id @default(cuid())
+  userId            String             @unique
+  plan              Plan
+  razorpaySubId     String?
+  razorpayCustomerId String?
+  status            SubscriptionStatus @default(TRIALING)
+  currentPeriodStart DateTime?
+  currentPeriodEnd  DateTime?
+  cancelledAt       DateTime?
+  createdAt         DateTime           @default(now())
+  updatedAt         DateTime           @updatedAt
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@map("subscriptions")
+}
+
+// ─────────────────────────────────────────
+// SMS LOG
+// ─────────────────────────────────────────
+
+model SMSLog {
+  id          String    @id @default(cuid())
+  businessId  String
+  toPhone     String
+  message     String
+  type        SMSType
+  status      SMSStatus @default(SENT)
+  twilioSid   String?
+  errorMessage String?
+  createdAt   DateTime  @default(now())
+
+  business Business @relation(fields: [businessId], references: [id], onDelete: Cascade)
+
+  @@map("sms_logs")
+}
